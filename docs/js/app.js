@@ -50,6 +50,7 @@
   let aquarium = null;
   let searchTimer = null;
   let toastTimer = null;
+  let autoRefreshTimer = null;
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
@@ -70,6 +71,12 @@
       .replace(/"/g, '&quot;');
   }
 
+  function trendColor(val) {
+    if (val > 0) return state.prefs.colorMode === 'us' ? '#34d399' : '#ff6b81';
+    if (val < 0) return state.prefs.colorMode === 'us' ? '#f87171' : '#60a5fa';
+    return '#94a3b8';
+  }
+
   // 서버 연동 모드 확인
   async function detectServerMode() {
     const badge = $('serverModeBadge');
@@ -79,7 +86,7 @@
         const json = await res.json();
         if (json?.ok) {
           state.liveServer = true;
-          badge.textContent = '🟢 실시간 API · 유튜브/뉴스/DART 연동';
+          badge.textContent = '🟢 네이버 금융 · 증권사 실시간 연동';
           badge.className = 'status-pill live';
           return true;
         }
@@ -93,7 +100,73 @@
     return false;
   }
 
-  // 종목 데이터 가져오기 (실시간 서버 우선 -> 카탈로그 스냅샷 폴백)
+  // 오늘의 실시간 시장 전광판 (코스피 · 코스닥 · 나스닥 · S&P500 · 원/달러)
+  async function fetchMarketSummary(forceRefresh = false) {
+    const listEl = $('marketIndicesList');
+    const syncEl = $('lastSyncTime');
+    if (!state.liveServer) {
+      listEl.innerHTML =
+        '<span class="tiny-note">로컬 서버(npm start) 실행 시 코스피·코스닥·나스닥·환율이 실시간으로 표시됩니다</span>';
+      syncEl.textContent = '스탠드얼론 모드';
+      return;
+    }
+    try {
+      const res = await fetch(`/api/market-summary${forceRefresh ? '?refresh=1' : ''}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.items) && data.items.length) {
+        listEl.innerHTML = data.items
+          .map((it) => {
+            const pct = Number(it.changePercent) || 0;
+            const sign = pct > 0 ? '+' : '';
+            const col = trendColor(pct);
+            return `
+              <span class="idx-pill">
+                <span class="idx-name">${escapeHtml(it.label)}</span>
+                <span class="idx-val">${escapeHtml(it.price)}</span>
+                <span style="color:${col};font-weight:700">${sign}${pct.toFixed(2)}%</span>
+              </span>
+            `;
+          })
+          .join('');
+        syncEl.textContent = `네이버 실시간 갱신: ${new Date().toLocaleTimeString('ko-KR')}`;
+      }
+    } catch {
+      // ignore transient network error
+    }
+  }
+
+  async function runLiveRefreshCycle(silent = true) {
+    if (!state.liveServer) return;
+    await Promise.all([
+      fetchMarketSummary(true),
+      ...state.tankSymbols.map((s) => fetchStock(s, true))
+    ]);
+    syncAquariumAndTank();
+    if (state.selectedSymbol) {
+      await renderDetailPanel(state.selectedSymbol, true);
+    }
+    if (!silent) showToast('✅ 오늘의 네이버 금융 · 증권사 실시간 데이터 갱신 완료!');
+  }
+
+  function startAutoRefresh() {
+    stopAutoRefresh();
+    if (!state.liveServer) return;
+    autoRefreshTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        runLiveRefreshCycle(true);
+      }
+    }, 30 * 1000);
+  }
+
+  function stopAutoRefresh() {
+    if (autoRefreshTimer) {
+      clearInterval(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+  }
+
+  // 종목 데이터 가져오기 (실시간 네이버 금융 우선 -> 카탈로그 스냅샷 폴백)
   async function fetchStock(symbol, forceRefresh = false) {
     const sym = symbol.trim().toUpperCase();
     if (!forceRefresh && state.stocksMap.has(sym)) {
@@ -103,7 +176,9 @@
     let stock = null;
     if (state.liveServer) {
       try {
-        const res = await fetch(`/api/stock?symbol=${encodeURIComponent(sym)}`);
+        const res = await fetch(
+          `/api/stock?symbol=${encodeURIComponent(sym)}${forceRefresh ? '&refresh=1' : ''}`
+        );
         if (res.ok) {
           stock = await res.json();
         }
@@ -397,7 +472,7 @@
   }
 
   // === 우측 정밀 분석 패널 렌더링 ===
-  async function renderDetailPanel(symbol) {
+  async function renderDetailPanel(symbol, skipIntel = false) {
     const entry = state.stocksMap.get(symbol);
     if (!entry) return;
 
@@ -421,10 +496,49 @@
     const chgPct = stock.changePercent || 0;
     const sign = chg > 0 ? '+' : '';
     const chgEl = $('detailChange');
-    chgEl.textContent = `${sign}${formatPrice(chg, stock.currency)} (${sign}${chgPct.toFixed(2)}%) · ${
-      stock.dataSource === 'live' ? '실시간' : '스냅샷'
-    }`;
+    const tradedStamp = stock.todayStats?.tradedAt
+      ? stock.todayStats.tradedAt.replace('T', ' ').slice(5, 16)
+      : '';
+    const statusLabel =
+      stock.dataSource === 'live'
+        ? `네이버 실시간${tradedStamp ? ` (${tradedStamp})` : ''}`
+        : '스냅샷';
+    chgEl.textContent = `${sign}${formatPrice(chg, stock.currency)} (${sign}${chgPct.toFixed(2)}%) · ${statusLabel}`;
     chgEl.style.color = analysis.palette.trendText;
+
+    // 프리마켓 / 애프터마켓 실시간 배지
+    const overEl = $('overMarketBadge');
+    if (stock.overMarket && stock.overMarket.price) {
+      const om = stock.overMarket;
+      const omSign = (om.changePercent || 0) > 0 ? '+' : '';
+      const omLabel =
+        om.session === 'PRE_MARKET' ? '🌅 프리마켓' : '🌙 애프터마켓';
+      overEl.innerHTML = `${omLabel} <b>${formatPrice(
+        om.price,
+        stock.currency
+      )}</b> <span style="color:${trendColor(om.changePercent || 0)}">${omSign}${(
+        om.changePercent || 0
+      ).toFixed(2)}%</span>`;
+      overEl.classList.remove('hidden');
+    } else {
+      overEl.classList.add('hidden');
+    }
+
+    // 오늘 장중 시가·고가·저가·거래량·배당락일 바
+    const statsEl = $('todayStatsBar');
+    const ts = stock.todayStats;
+    if (ts && (ts.open || ts.high || ts.low || stock.volume)) {
+      const parts = [];
+      if (ts.open) parts.push(`시가 <b>${formatPrice(ts.open, stock.currency)}</b>`);
+      if (ts.high) parts.push(`고가 <b>${formatPrice(ts.high, stock.currency)}</b>`);
+      if (ts.low) parts.push(`저가 <b>${formatPrice(ts.low, stock.currency)}</b>`);
+      if (stock.volume) parts.push(`거래량 <b>${Number(stock.volume).toLocaleString()}</b>`);
+      if (stock.exDividendAt) parts.push(`배당락일 <b>${escapeHtml(stock.exDividendAt)}</b>`);
+      statsEl.innerHTML = parts.join(' · ');
+      statsEl.classList.remove('hidden');
+    } else {
+      statsEl.classList.add('hidden');
+    }
 
     $('detailOverallScore').textContent = analysis.scores.overall;
     $('detailSummary').textContent = stock.summary || '';
@@ -436,13 +550,15 @@
       : `https://www.sec.gov/edgar/browse/?CIK=${encodeURIComponent(stock.code)}`;
     const financeUrl = isKorean
       ? `https://finance.naver.com/item/main.naver?code=${stock.code}`
-      : `https://finance.yahoo.com/quote/${encodeURIComponent(stock.symbol)}`;
+      : `https://m.stock.naver.com/worldstock/stock/${encodeURIComponent(
+          stock.reutersCode || `${stock.code}.O`
+        )}/total`;
     const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${stock.name} 주식 분석`)}`;
 
     $('quickExtLinks').innerHTML = `
       <a class="ext-link-btn" href="${dartUrl}" target="_blank" rel="noopener">📑 ${isKorean ? 'DART 전자공시' : 'SEC 공시'} ↗</a>
       <a class="ext-link-btn" href="${ytUrl}" target="_blank" rel="noopener">▶️ 유튜브 분석 ↗</a>
-      <a class="ext-link-btn" href="${financeUrl}" target="_blank" rel="noopener">📊 ${isKorean ? '네이버 금융' : 'Yahoo Finance'} ↗</a>
+      <a class="ext-link-btn" href="${financeUrl}" target="_blank" rel="noopener">📊 네이버 금융 ↗</a>
     `;
 
     // 2. 물고기 생태 프로필
@@ -468,6 +584,9 @@
       `
       )
       .join('');
+
+    // 3.5 증권사 컨센서스 · 최근 5일 외국인/기관 수급 · 국내 증권사 리포트
+    renderBrokerageAndFlow(stock);
 
     // 4. 4축 점수 바
     const axes = [
@@ -564,10 +683,139 @@
     }
 
     // 10. 체크포인트 & 내 메모 (쿠키 저장 연동)
-    renderCheckpointsAndMemo(stock);
+    if (!skipIntel) renderCheckpointsAndMemo(stock);
 
     // 11. 유튜브 · 뉴스 · DART 인텔리전스 비동기 로드
-    loadAndRenderIntel(stock, false);
+    if (!skipIntel) loadAndRenderIntel(stock, false);
+  }
+
+  function renderBrokerageAndFlow(stock) {
+    const sec = $('brokerageSection');
+    const cBox = $('consensusBox');
+    const dBox = $('dealTrendsBox');
+    const rBox = $('brokerReportsList');
+    const { formatPrice } = EcosystemEngine;
+
+    const hasConsensus = Boolean(stock.consensus && (stock.consensus.targetMean || stock.consensus.rating));
+    const hasDeals = Array.isArray(stock.dealTrends) && stock.dealTrends.length > 0;
+    const hasReports = Array.isArray(stock.brokerageReports) && stock.brokerageReports.length > 0;
+
+    if (!hasConsensus && !hasDeals && !hasReports) {
+      sec.classList.add('hidden');
+      return;
+    }
+    sec.classList.remove('hidden');
+
+    // 1) 증권사 컨센서스
+    if (hasConsensus) {
+      const c = stock.consensus;
+      const ratingText = c.rating
+        ? c.rating >= 4.0
+          ? `매수 (${c.rating.toFixed(2)}/5.0)`
+          : c.rating >= 3.0
+            ? `중립/매수 (${c.rating.toFixed(2)}/5.0)`
+            : `보유/주의 (${c.rating.toFixed(2)}/5.0)`
+        : '컨센서스';
+      const upside =
+        c.targetMean && stock.price
+          ? (((c.targetMean - stock.price) / stock.price) * 100).toFixed(1)
+          : null;
+      const rangeStr =
+        c.targetLow && c.targetHigh
+          ? ` (최저 ${formatPrice(c.targetLow, stock.currency)} ~ 최고 ${formatPrice(
+              c.targetHigh,
+              stock.currency
+            )})`
+          : '';
+      cBox.innerHTML = `
+        <div>
+          <div style="font-size:11px;color:var(--text-sub)">증권사 컨센서스 ${
+            c.updatedAt ? `(${escapeHtml(c.updatedAt)})` : ''
+          }</div>
+          <div class="consensus-rating">투자의견: ${ratingText}</div>
+        </div>
+        <div style="text-align:right">
+          <div style="font-size:11px;color:var(--text-sub)">평균 목표주가${rangeStr}</div>
+          <div style="font-size:14px;font-weight:800">
+            ${c.targetMean ? formatPrice(c.targetMean, stock.currency) : '-'}
+            ${
+              upside !== null
+                ? `<span style="color:${Number(upside) >= 0 ? '#34d399' : '#fb7185'};font-size:12px"> (${
+                    Number(upside) > 0 ? '+' : ''
+                  }${upside}%)</span>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+      cBox.classList.remove('hidden');
+    } else {
+      cBox.classList.add('hidden');
+    }
+
+    // 2) 최근 5일 외국인/기관/개인 수급표
+    if (hasDeals) {
+      const fmtFlow = (n) => {
+        const sign = n > 0 ? '+' : '';
+        return `<span style="color:${trendColor(n)};font-weight:700">${sign}${Number(
+          n
+        ).toLocaleString()}</span>`;
+      };
+      dBox.innerHTML = `
+        <div style="font-size:11px;color:var(--text-sub);margin-bottom:5px;font-weight:700">
+          📊 최근 투자자별 순매매 수량 (주 · 네이버 금융 실시간)
+        </div>
+        <table class="deal-table">
+          <thead>
+            <tr>
+              <th>날짜</th>
+              <th>외국인</th>
+              <th>기관</th>
+              <th>개인</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${stock.dealTrends
+              .map(
+                (row) => `
+                <tr>
+                  <td>${escapeHtml(row.date.slice(5))}</td>
+                  <td>${fmtFlow(row.foreignNet)}</td>
+                  <td>${fmtFlow(row.instNet)}</td>
+                  <td>${fmtFlow(row.indivNet)}</td>
+                </tr>
+              `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      `;
+      dBox.classList.remove('hidden');
+    } else {
+      dBox.classList.add('hidden');
+    }
+
+    // 3) 증권사 최신 애널리스트 리포트
+    if (hasReports) {
+      rBox.innerHTML = stock.brokerageReports
+        .map(
+          (rep) => `
+          <a class="report-card" href="${escapeHtml(rep.url)}" target="_blank" rel="noopener">
+            <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+              <span class="broker-tag">${escapeHtml(rep.broker)}</span>
+              <span>${escapeHtml(rep.title)}</span>
+            </div>
+            <span style="font-size:10.5px;color:var(--text-sub);white-space:nowrap">${escapeHtml(
+              rep.date
+            )} ↗</span>
+          </a>
+        `
+        )
+        .join('');
+      rBox.classList.remove('hidden');
+    } else {
+      rBox.classList.add('hidden');
+    }
   }
 
   function renderDividendCalc(stock) {
@@ -974,7 +1222,8 @@
       CookieStore.savePrefs(state.prefs);
       updateColorModeUI();
       syncAquariumAndTank();
-      if (state.selectedSymbol) renderDetailPanel(state.selectedSymbol);
+      fetchMarketSummary(false);
+      if (state.selectedSymbol) renderDetailPanel(state.selectedSymbol, true);
       showToast(
         state.prefs.colorMode === 'kr'
           ? '🇰🇷 한국식 색상 (상승 빨강 / 하락 파랑)'
@@ -982,13 +1231,24 @@
       );
     });
 
-    // 전체 새로고침
+    // 30초 실시간 자동갱신 토글
+    const autoToggle = $('autoRefreshToggle');
+    if (autoToggle) {
+      autoToggle.addEventListener('change', (e) => {
+        if (e.target.checked) {
+          startAutoRefresh();
+          showToast('🟢 30초 네이버 금융 실시간 자동갱신이 켜졌습니다');
+        } else {
+          stopAutoRefresh();
+          showToast('⏸️ 실시간 자동갱신이 일시정지되었습니다');
+        }
+      });
+    }
+
+    // 전체 새로고침 (시장지수 + 전체 종목 즉시 네이버 실시간 갱신)
     $('refreshAllBtn').addEventListener('click', async () => {
-      showToast('↻ 전체 종목 시세를 새로고침하고 있습니다...');
-      await Promise.all(state.tankSymbols.map((s) => fetchStock(s, true)));
-      syncAquariumAndTank();
-      if (state.selectedSymbol) renderDetailPanel(state.selectedSymbol);
-      showToast('✅ 시세 업데이트 완료!');
+      showToast('↻ 오늘의 네이버 금융 · 증권사 실시간 데이터를 불러오는 중...');
+      await runLiveRefreshCycle(false);
     });
 
     // 프리셋 버튼
@@ -1155,7 +1415,10 @@
     state.tankSymbols = CookieStore.loadTankSymbols([...DEFAULT_TANK]);
     CookieStore.saveTankSymbols(state.tankSymbols);
 
-    await Promise.all(state.tankSymbols.map((s) => fetchStock(s)));
+    await Promise.all([
+      fetchMarketSummary(false),
+      ...state.tankSymbols.map((s) => fetchStock(s))
+    ]);
     state.selectedSymbol = state.tankSymbols.includes('017670.KS')
       ? '017670.KS'
       : state.tankSymbols[0] || null;
@@ -1163,6 +1426,10 @@
     syncAquariumAndTank();
     if (state.selectedSymbol) {
       await renderDetailPanel(state.selectedSymbol);
+    }
+
+    if ($('autoRefreshToggle')?.checked) {
+      startAutoRefresh();
     }
   }
 

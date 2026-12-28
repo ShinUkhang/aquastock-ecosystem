@@ -312,7 +312,43 @@
       }
     }
 
-    // 5. 거래량 급증 감지
+    // 5. 외국인·기관 최근 수급 (네이버 금융 실시간)
+    if (Array.isArray(stock.dealTrends) && stock.dealTrends.length > 0) {
+      const latest = stock.dealTrends[0];
+      if (latest.foreignNet > 0 && latest.instNet > 0) {
+        signals.unshift({
+          type: 'good',
+          icon: '🏦',
+          title: `외국인·기관 쌍끌이 순매수 (${latest.date})`,
+          detail: `외국인 +${latest.foreignNet.toLocaleString()}주, 기관 +${latest.instNet.toLocaleString()}주 동반 매수 유입 중입니다.`
+        });
+      } else if (latest.foreignNet < 0 && latest.instNet < 0) {
+        signals.unshift({
+          type: 'warn',
+          icon: '🏦',
+          title: `외국인·기관 동반 순매도 (${latest.date})`,
+          detail: `외국인 ${latest.foreignNet.toLocaleString()}주, 기관 ${latest.instNet.toLocaleString()}주 매도 출회 — 단기 수급 주의.`
+        });
+      }
+    }
+
+    // 6. 미국 프리마켓/애프터마켓 실시간 변동
+    if (stock.overMarket && Math.abs(stock.overMarket.changePercent || 0) >= 1.5) {
+      const sessLabel =
+        stock.overMarket.session === 'PRE_MARKET' ? '프리마켓' : '애프터마켓';
+      const pct = stock.overMarket.changePercent;
+      signals.unshift({
+        type: pct > 0 ? 'gold' : 'warn',
+        icon: '🌙',
+        title: `${sessLabel} 실시간 ${pct > 0 ? '+' : ''}${pct.toFixed(2)}% (${formatPrice(
+          stock.overMarket.price,
+          stock.currency
+        )})`,
+        detail: `정규장 외 시간외 거래에서 큰 변동이 진행 중입니다.`
+      });
+    }
+
+    // 7. 거래량 급증 감지
     if (volRatio >= 1.35) {
       signals.push({
         type: 'gold',
@@ -322,7 +358,7 @@
       });
     }
 
-    // 6. 외국인 지분율 (한국 주식)
+    // 8. 외국인 지분율 (한국 주식)
     if (stock.foreignRatio !== null && stock.foreignRatio !== undefined && stock.foreignRatio >= 40) {
       signals.push({
         type: 'info',
@@ -332,7 +368,7 @@
       });
     }
 
-    return signals.slice(0, 5);
+    return signals.slice(0, 6);
   }
 
   function computeScores(stock) {

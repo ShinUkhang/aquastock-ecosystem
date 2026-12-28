@@ -43,6 +43,23 @@
       </div>
     </header>
 
+    <!-- 오늘의 네이버 실시간 시장 전광판 -->
+    <div id="liveMarketBar" class="market-ticker-bar">
+      <div class="ticker-left">
+        <span class="live-dot-badge"><span class="pulse-dot"></span> 오늘 실시간</span>
+        <div id="marketIndicesList" class="market-indices-list">
+          <span class="tiny-note">네이버 금융 시장지수 불러오는 중...</span>
+        </div>
+      </div>
+      <div class="ticker-right">
+        <span id="lastSyncTime" class="tiny-note">갱신 대기중</span>
+        <label class="toggle-chip" title="30초마다 네이버 실시간 시세·수급·시장지수 자동 갱신">
+          <input type="checkbox" id="autoRefreshToggle" checked />
+          <span>30초 자동갱신</span>
+        </label>
+      </div>
+    </div>
+
     <!-- 메인 워크스페이스 -->
     <main class="workspace">
       <!-- 왼쪽: 수족관 생태계 무대 -->
@@ -138,12 +155,15 @@
               <div>
                 <div id="detailPrice" class="hero-price">56,400원</div>
                 <div id="detailChange" class="hero-change">+600원 (+1.08%)</div>
+                <div id="overMarketBadge" class="over-market-badge hidden"></div>
               </div>
               <div class="hero-score-box">
                 <div class="score-ring-label">생태계 점수</div>
                 <div id="detailOverallScore" class="score-ring-val">82</div>
               </div>
             </div>
+
+            <div id="todayStatsBar" class="today-stats-bar hidden"></div>
 
             <p id="detailSummary" class="hero-summary"></p>
 
@@ -169,6 +189,14 @@
             <div class="section-block">
               <h4 class="sec-title">🚨 삼성증권 앱에서 놓치기 쉬운 핵심 시그널</h4>
               <div id="signalsList" class="signals-list"></div>
+            </div>
+
+            <!-- 네이버 증권사 리포트 · 컨센서스 · 외국인/기관 수급 -->
+            <div class="section-block hidden" id="brokerageSection">
+              <h4 class="sec-title">🏦 오늘의 증권사 컨센서스 · 리포트 & 외국인/기관 수급</h4>
+              <div id="consensusBox" class="consensus-box hidden"></div>
+              <div id="dealTrendsBox" class="deal-trends-box hidden"></div>
+              <div id="brokerReportsList" class="reports-list hidden"></div>
             </div>
 
             <!-- 4축 점수 바 -->
