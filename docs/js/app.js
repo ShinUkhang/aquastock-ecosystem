@@ -77,7 +77,25 @@
     return '#94a3b8';
   }
 
-  // 서버 연동 모드 확인
+  // 서버 연동 모드 확인 (로컬 서버가 없으면 GitHub Pages용 실시간 동기화 JSON 자동 로드!)
+  async function loadSyncedSnapshot() {
+    try {
+      const res = await fetch(`data/live-snapshot.json?t=${Date.now()}`, {
+        signal: AbortSignal.timeout(4000)
+      });
+      if (res.ok) {
+        const snap = await res.json();
+        if (snap && snap.stocks) {
+          state.syncedSnapshot = snap;
+          return snap;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
   async function detectServerMode() {
     const badge = $('serverModeBadge');
     try {
@@ -95,9 +113,37 @@
       // GitHub Pages or static file mode
     }
     state.liveServer = false;
-    badge.textContent = '🌐 스탠드얼론 모드 (GitHub Pages 호환)';
-    badge.className = 'status-pill static';
+    const snap = await loadSyncedSnapshot();
+    if (snap) {
+      badge.textContent = `🟢 네이버 실시간 동기화 (${snap.syncedAtKst || '최신'})`;
+      badge.className = 'status-pill live';
+    } else {
+      badge.textContent = '🌐 스탠드얼론 모드 (GitHub Pages 호환)';
+      badge.className = 'status-pill static';
+    }
     return false;
+  }
+
+  function renderMarketSummaryItems(data, timeText) {
+    const listEl = $('marketIndicesList');
+    const syncEl = $('lastSyncTime');
+    if (Array.isArray(data?.items) && data.items.length) {
+      listEl.innerHTML = data.items
+        .map((it) => {
+          const pct = Number(it.changePercent) || 0;
+          const sign = pct > 0 ? '+' : '';
+          const col = trendColor(pct);
+          return `
+            <span class="idx-pill">
+              <span class="idx-name">${escapeHtml(it.label)}</span>
+              <span class="idx-val">${escapeHtml(it.price)}</span>
+              <span style="color:${col};font-weight:700">${sign}${pct.toFixed(2)}%</span>
+            </span>
+          `;
+        })
+        .join('');
+      syncEl.textContent = timeText;
+    }
   }
 
   // 오늘의 실시간 시장 전광판 (코스피 · 코스닥 · 나스닥 · S&P500 · 원/달러)
@@ -105,6 +151,14 @@
     const listEl = $('marketIndicesList');
     const syncEl = $('lastSyncTime');
     if (!state.liveServer) {
+      if (forceRefresh) await loadSyncedSnapshot();
+      if (state.syncedSnapshot?.marketSummary) {
+        renderMarketSummaryItems(
+          state.syncedSnapshot.marketSummary,
+          `네이버 동기화: ${state.syncedSnapshot.syncedAtKst || '오늘'}`
+        );
+        return;
+      }
       listEl.innerHTML =
         '<span class="tiny-note">로컬 서버(npm start) 실행 시 코스피·코스닥·나스닥·환율이 실시간으로 표시됩니다</span>';
       syncEl.textContent = '스탠드얼론 모드';
@@ -114,30 +168,25 @@
       const res = await fetch(`/api/market-summary${forceRefresh ? '?refresh=1' : ''}`);
       if (!res.ok) return;
       const data = await res.json();
-      if (Array.isArray(data.items) && data.items.length) {
-        listEl.innerHTML = data.items
-          .map((it) => {
-            const pct = Number(it.changePercent) || 0;
-            const sign = pct > 0 ? '+' : '';
-            const col = trendColor(pct);
-            return `
-              <span class="idx-pill">
-                <span class="idx-name">${escapeHtml(it.label)}</span>
-                <span class="idx-val">${escapeHtml(it.price)}</span>
-                <span style="color:${col};font-weight:700">${sign}${pct.toFixed(2)}%</span>
-              </span>
-            `;
-          })
-          .join('');
-        syncEl.textContent = `네이버 실시간 갱신: ${new Date().toLocaleTimeString('ko-KR')}`;
-      }
+      renderMarketSummaryItems(
+        data,
+        `네이버 실시간 갱신: ${new Date().toLocaleTimeString('ko-KR')}`
+      );
     } catch {
       // ignore transient network error
     }
   }
 
   async function runLiveRefreshCycle(silent = true) {
-    if (!state.liveServer) return;
+    if (!state.liveServer) {
+      await loadSyncedSnapshot();
+      await fetchMarketSummary(false);
+      await Promise.all(state.tankSymbols.map((s) => fetchStock(s, true)));
+      syncAquariumAndTank();
+      if (state.selectedSymbol) await renderDetailPanel(state.selectedSymbol, true);
+      if (!silent) showToast('✅ 최신 네이버 동기화 데이터로 새로고침 완료!');
+      return;
+    }
     await Promise.all([
       fetchMarketSummary(true),
       ...state.tankSymbols.map((s) => fetchStock(s, true))
@@ -166,7 +215,7 @@
     }
   }
 
-  // 종목 데이터 가져오기 (실시간 네이버 금융 우선 -> 카탈로그 스냅샷 폴백)
+  // 종목 데이터 가져오기 (실시간 네이버 서버 -> GitHub 동기화 스냅샷 -> 카탈로그 폴백)
   async function fetchStock(symbol, forceRefresh = false) {
     const sym = symbol.trim().toUpperCase();
     if (!forceRefresh && state.stocksMap.has(sym)) {
@@ -184,6 +233,15 @@
         }
       } catch {
         // fallback below
+      }
+    }
+
+    // GitHub Pages 환경: 최신 네이버 금융 실시간 동기화 JSON 우선 사용!
+    if (!stock && state.syncedSnapshot?.stocks) {
+      const cat = StockCatalog.findCatalogStock(sym);
+      const lookupSym = cat ? cat.symbol : sym;
+      if (state.syncedSnapshot.stocks[lookupSym]) {
+        stock = state.syncedSnapshot.stocks[lookupSym];
       }
     }
 
@@ -268,7 +326,7 @@
       try {
         const url = `/api/intel?symbol=${encodeURIComponent(stock.symbol)}&name=${encodeURIComponent(
           stock.name
-        )}&market=${encodeURIComponent(stock.market)}`;
+        )}&market=${encodeURIComponent(stock.market)}${forceRefresh ? '&refresh=1' : ''}`;
         const res = await fetch(url);
         if (res.ok) {
           const data = await res.json();
@@ -278,6 +336,12 @@
       } catch {
         // fallback below
       }
+    }
+
+    if (state.syncedSnapshot?.intel?.[stock.symbol]) {
+      const synced = state.syncedSnapshot.intel[stock.symbol];
+      state.intelMap.set(stock.symbol, synced);
+      return synced;
     }
 
     // 스탠드얼론 / 오프라인 폴백 인텔리전스

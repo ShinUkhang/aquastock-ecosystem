@@ -158,18 +158,21 @@ async function getMarketSummary(forceRefresh = false) {
   return data;
 }
 
-// === 1. 네이버 금융 국내 주식 (시세 · 수급 · 증권사 리포트 · 컨센서스 · 일봉 차트 · 뉴스) ===
+// === 1. 네이버 금융 국내 주식 (시세 · 수급 · 증권사 리포트 · 컨센서스 · 연간재무 · 일봉 차트 · 뉴스) ===
 async function fetchNaverKoreanStock(code) {
-  const [basicRes, integRes, priceP1Res, priceP2Res, newsRes] = await Promise.allSettled([
-    fetchJson(`https://m.stock.naver.com/api/stock/${code}/basic`),
-    fetchJson(`https://m.stock.naver.com/api/stock/${code}/integration`),
-    fetchJson(`https://m.stock.naver.com/api/stock/${code}/price?page=1&pageSize=60`),
-    fetchJson(`https://m.stock.naver.com/api/stock/${code}/price?page=2&pageSize=60`),
-    fetchJson(`https://m.stock.naver.com/api/news/stock/${code}?pageSize=8`)
-  ]);
+  const [basicRes, integRes, financeRes, priceP1Res, priceP2Res, newsRes] =
+    await Promise.allSettled([
+      fetchJson(`https://m.stock.naver.com/api/stock/${code}/basic`),
+      fetchJson(`https://m.stock.naver.com/api/stock/${code}/integration`),
+      fetchJson(`https://m.stock.naver.com/api/stock/${code}/finance/annual`),
+      fetchJson(`https://m.stock.naver.com/api/stock/${code}/price?page=1&pageSize=60`),
+      fetchJson(`https://m.stock.naver.com/api/stock/${code}/price?page=2&pageSize=60`),
+      fetchJson(`https://m.stock.naver.com/api/news/stock/${code}?pageSize=8`)
+    ]);
 
   const basic = basicRes.status === 'fulfilled' ? basicRes.value : null;
   const integ = integRes.status === 'fulfilled' ? integRes.value : null;
+  const finance = financeRes.status === 'fulfilled' ? financeRes.value : null;
   if (!basic && !integ) return null;
 
   const totalInfos = Array.isArray(integ?.totalInfos) ? integ.totalInfos : [];
@@ -321,6 +324,30 @@ async function fetchNaverKoreanStock(code) {
         }
       : null;
 
+  // 연간 재무제표에서 실제 최신 ROE & 주당배당금(DPS) 추출
+  let finRoe = null;
+  let finDps = null;
+  const finRows = finance?.financeInfo?.rowList || [];
+  const latestNonNull = (row) => {
+    if (!row?.columns) return null;
+    const keys = Object.keys(row.columns).sort();
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const v = parseSignedNum(row.columns[keys[i]]?.value);
+      if (v !== null) return v;
+    }
+    return null;
+  };
+  for (const row of finRows) {
+    if (row.title === 'ROE') finRoe = latestNonNull(row);
+    if (row.title === '주당배당금') finDps = latestNonNull(row);
+  }
+
+  const rawDps = parseNum(infoMap.dividend || infoMap['주당배당금']) ?? finDps;
+  let rawDivYield = parseNum(infoMap.dividendYieldRatio || infoMap['배당수익률']);
+  if (rawDivYield === null && rawDps && price > 0) {
+    rawDivYield = Number(((rawDps / price) * 100).toFixed(2));
+  }
+
   return {
     name: basic?.stockName || integ?.stockName || null,
     market,
@@ -331,9 +358,10 @@ async function fetchNaverKoreanStock(code) {
     marketCap,
     per: parseNum(infoMap.per || infoMap['PER']),
     pbr: parseNum(infoMap.pbr || infoMap['PBR']),
+    roe: finRoe,
     eps: parseNum(infoMap.eps || infoMap['EPS']),
-    dividendYield: parseNum(infoMap.dividendYieldRatio || infoMap['배당수익률']),
-    dividendPerShare: parseNum(infoMap.dividend || infoMap['주당배당금']),
+    dividendYield: rawDivYield ?? 0,
+    dividendPerShare: rawDps ?? 0,
     exDividendAt: infoMap.exDividendAt || null,
     dividendAt: infoMap.dividendAt || null,
     high52w: parseNum(infoMap.highPriceOf52Weeks || infoMap['52주 최고']),
@@ -928,29 +956,29 @@ async function getStockData(rawSymbol, forceRefresh = false) {
     prevClose,
     change,
     changePercent,
-    marketCap: live.marketCap ?? fb.marketCap ?? null,
-    per: live.per ?? fb.per ?? null,
-    pbr: live.pbr ?? fb.pbr ?? null,
-    roe: fb.roe ?? null,
-    eps: live.eps ?? fb.eps ?? null,
-    dividendYield: live.dividendYield ?? fb.dividendYield ?? 0,
-    dividendPerShare: live.dividendPerShare ?? fb.dividendPerShare ?? 0,
+    marketCap: live.marketCap ?? null,
+    per: live.per ?? null,
+    pbr: live.pbr ?? null,
+    roe: live.roe ?? null,
+    eps: live.eps ?? null,
+    dividendYield: live.dividendYield ?? 0,
+    dividendPerShare: live.dividendPerShare ?? 0,
     exDividendAt: live.exDividendAt || null,
     dividendAt: live.dividendAt || null,
-    high52w: live.high52w ?? fb.high52w ?? price * 1.15,
-    low52w: live.low52w ?? fb.low52w ?? price * 0.85,
-    volume: live.volume ?? fb.volume ?? 0,
-    avgVolume: live.avgVolume ?? fb.avgVolume ?? live.volume ?? 0,
+    high52w: live.high52w ?? null,
+    low52w: live.low52w ?? null,
+    volume: live.volume ?? 0,
+    avgVolume: live.avgVolume ?? live.volume ?? 0,
     beta: fb.beta ?? (market === 'KOSDAQ' ? 1.45 : 1.0),
-    foreignRatio: live.foreignRatio ?? fb.foreignRatio ?? null,
-    targetPrice: live.targetPrice ?? fb.targetPrice ?? null,
+    foreignRatio: live.foreignRatio ?? null,
+    targetPrice: live.targetPrice ?? null,
     consensus: live.consensus || null,
     dealTrends: live.dealTrends || [],
     brokerageReports: live.brokerageReports || [],
     todayStats: live.todayStats || null,
     overMarket: live.overMarket || null,
     history,
-    news: live.news?.length ? live.news : catalogItem?.fallbackNews || [],
+    news: live.news || [],
     dataSource: 'live',
     liveProvider: live.liveProvider || '네이버 금융 실시간',
     updatedAt: new Date().toISOString()
@@ -1136,7 +1164,16 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`\n🐠 AquaStock 네이버 금융·증권사 실시간 생태계 서버 실행 중!`);
-  console.log(`👉 브라우저에서 열기: http://localhost:${PORT}\n`);
-});
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`\n🐠 AquaStock 네이버 금융·증권사 실시간 생태계 서버 실행 중!`);
+    console.log(`👉 브라우저에서 열기: http://localhost:${PORT}\n`);
+  });
+}
+
+module.exports = {
+  getMarketSummary,
+  getStockData,
+  getStockIntel,
+  searchStocks
+};
