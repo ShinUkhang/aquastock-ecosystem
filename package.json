@@ -1,0 +1,13 @@
+{
+  "name": "aquastock-ecosystem",
+  "version": "1.0.0",
+  "description": "코스피·코스닥·미국 주식 생태계 수족관 분석기 (AquaStock)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
