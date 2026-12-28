@@ -393,25 +393,26 @@ async function fetchDartDisclosures(code, name, market) {
   const disclosures = [];
   try {
     const data = await fetchJson(
-      `https://m.stock.naver.com/api/stock/${code}/notice?pageSize=8`,
+      `https://m.stock.naver.com/api/stock/${code}/disclosure?pageSize=10`,
       4500
     );
     const items = Array.isArray(data)
       ? data
-      : Array.isArray(data?.notices)
-        ? data.notices
+      : Array.isArray(data?.disclosures)
+        ? data.disclosures
         : Array.isArray(data?.items)
           ? data.items
           : [];
     for (const item of items) {
       const title = decodeHtml(item.title || item.tit || item.subject || '');
       if (!title) continue;
-      const rawDate = String(item.date || item.dt || item.regDate || '');
-      const fmtDate =
-        rawDate.length >= 8 && /^\d{8}/.test(rawDate)
-          ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
-          : rawDate;
-      const id = item.id || item.articleId || item.no || '';
+      const rawDate = String(item.datetime || item.date || item.dt || item.regDate || '');
+      let fmtDate = rawDate;
+      if (rawDate.includes('T')) {
+        fmtDate = rawDate.slice(0, 10);
+      } else if (rawDate.length >= 8 && /^\d{8}/.test(rawDate)) {
+        fmtDate = `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`;
+      }
       const badge = title.includes('배당')
         ? '배당공시'
         : title.includes('실적') || title.includes('매출') || title.includes('영업')
@@ -421,14 +422,18 @@ async function fetchDartDisclosures(code, name, market) {
             : title.includes('보고서')
               ? '정기보고서'
               : 'DART/KRX';
+      const detailUrl = item.disclosureId
+        ? `https://m.stock.naver.com/domestic/stock/${code}/notice/${item.disclosureId}`
+        : item.url ||
+          `https://dart.fss.or.kr/dsab007/main.do?option=corp&textCrpNm=${encodeURIComponent(name)}`;
       disclosures.push({
         title,
-        source: item.info || item.source || 'DART / KRX 공시',
+        source: item.author || item.info || item.source || 'DART / KRX 공시',
         date: fmtDate,
         badge,
-        url: item.url || `https://dart.fss.or.kr/dsab007/main.do?option=corp&textCrpNm=${encodeURIComponent(name)}`
+        url: detailUrl
       });
-      if (disclosures.length >= 8) break;
+      if (disclosures.length >= 10) break;
     }
   } catch {
     // fallback to HTML notice parser
